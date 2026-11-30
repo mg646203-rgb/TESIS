@@ -1,24 +1,31 @@
 // API HTTP de CanCha Smart-Complex (Express). Ver CAMBIOS.md para la correspondencia con el informe.
 //
-// Endpoints:
 //   GET  /api/salud
-//   POST /api/auth/login            -> JWT para cliente o dueño
-//   POST /api/reservas              -> crea franja + reserva bloqueada, devuelve el pase QR (HU-01)
-//   GET  /api/reservas/:id/pase     -> pase QR de una reserva propia
-//   POST /api/acceso/validar        -> lectura de pase desde la web o un lector HTTP (HU-03, HU-06)
+//   GET  /api/canchas                       público: canchas del complejo
+//   POST /api/auth/registro                 crea cliente
+//   POST /api/auth/login                    JWT para cliente o dueño
+//   GET  /api/reservas/mias                 reservas del usuario con sesión
+//   POST /api/reservas                      franja + reserva bloqueada + pase QR (HU-01)
+//   POST /api/pagos/simulado/:id            SOLO si PAGO_SIMULADO=true; reemplazado por Webpay
+//   GET  /api/reservas/:id/pase             pase de una reserva propia (o cualquiera si es dueño)
+//   POST /api/acceso/validar                lectura de pase por HTTP (HU-03, HU-06)
+//   POST /api/canchas/:id/luz               dueño: encender o apagar manualmente
 
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import jwt from 'jsonwebtoken';
-import { verificarClave } from './auth.js';
+import { hashearClave, verificarClave } from './auth.js';
 import { decidirAcceso } from './acceso.js';
 import { firmarPase, ventanaReserva } from './qr.js';
+
+const MS_HORA = 60 * 60 * 1000;
 
 export function crearApp({
   repo,
   secretoQR,
   secretoJWT,
   publicador = null,
+  pagoSimuladoHabilitado = false,
   ahora = () => new Date(),
 }) {
   const app = express();
@@ -36,7 +43,35 @@ export function crearApp({
     }
   }
 
+  function requerirDueno(req, res, next) {
+    if (req.usuario?.rol !== 'dueno') return res.status(403).json({ error: 'solo_dueno' });
+    return next();
+  }
+
+  const sesionPara = (usuario) =>
+    jwt.sign({ sub: usuario.id, rol: usuario.rol }, secretoJWT, { expiresIn: '12h' });
+
   app.get('/api/salud', (_req, res) => res.json({ ok: true }));
+
+  app.get('/api/canchas', async (_req, res) => {
+    res.json(await repo.listarCanchas());
+  });
+
+  app.post('/api/auth/registro', async (req, res) => {
+    const { nombre, email, clave } = req.body ?? {};
+    if (typeof nombre !== 'string' || typeof email !== 'string' || typeof clave !== 'string' || clave.length < 8) {
+      return res.status(400).json({ error: 'datos_incompletos_o_clave_corta' });
+    }
+    const claveHash = await hashearClave(clave);
+    const creado = await repo.crearCliente({
+      nombre: nombre.trim(),
+      email: email.trim().toLowerCase(),
+      claveHash,
+    });
+    if (!creado) return res.status(409).json({ error: 'correo_registrado' });
+    const usuario = await repo.usuarioPorEmail(email.trim().toLowerCase());
+    return res.status(201).json({ token: sesionPara(usuario), rol: usuario.rol, nombre: usuario.nombre });
+  });
 
   app.post('/api/auth/login', async (req, res) => {
     const { email, clave } = req.body ?? {};
@@ -46,9 +81,12 @@ export function crearApp({
     const usuario = await repo.usuarioPorEmail(email.trim().toLowerCase());
     const valida = usuario && (await verificarClave(clave, usuario.claveHash));
     if (!valida) return res.status(401).json({ error: 'credenciales_invalidas' });
+    return res.json({ token: sesionPara(usuario), rol: usuario.rol, nombre: usuario.nombre });
+  });
 
-    const sesion = jwt.sign({ sub: usuario.id, rol: usuario.rol }, secretoJWT, { expiresIn: '12h' });
-    return res.json({ token: sesion, rol: usuario.rol });
+  app.get('/api/reservas/mias', requerirSesion, async (req, res) => {
+    const reservas = await repo.reservasDeUsuario(req.usuario.sub);
+    res.json(reservas.map((r) => ({ ...r, ...ventanaReserva(r.inicio), inicio: r.inicio.toISOString() })));
   });
 
   app.post('/api/reservas', requerirSesion, async (req, res) => {
@@ -60,20 +98,29 @@ export function crearApp({
     if (Number.isNaN(inicioFecha.getTime())) {
       return res.status(400).json({ error: 'inicio_invalido' });
     }
+    if (!(await repo.canchaPorId(idCancha))) {
+      return res.status(404).json({ error: 'cancha_no_existe' });
+    }
 
     const id = randomUUID();
     const codigoQr = firmarPase({ reservaId: id, inicio: inicioFecha }, secretoQR);
     const creada = await repo.crearReserva({
-      id,
-      idCancha,
-      idUsuario: req.usuario.sub,
-      inicio: inicioFecha,
-      codigoQr,
+      id, idCancha, idUsuario: req.usuario.sub, inicio: inicioFecha, codigoQr,
     });
     // Violación de unicidad de franja: otra reserva ya ocupa ese horario (HU-01).
     if (!creada) return res.status(409).json({ error: 'franja_ocupada' });
 
-    return res.status(201).json({ id, pase: codigoQr, ...ventanaReserva(inicioFecha) });
+    return res.status(201).json({ id, pase: codigoQr, inicio: inicioFecha.toISOString(), ...ventanaReserva(inicioFecha) });
+  });
+
+  // Pago simulado: solo para la demo. Con Webpay real se reemplaza por la confirmación de Transbank.
+  app.post('/api/pagos/simulado/:id', requerirSesion, async (req, res) => {
+    if (!pagoSimuladoHabilitado) return res.status(404).json({ error: 'no_disponible' });
+    const reserva = await repo.obtenerReserva(req.params.id);
+    if (!reserva) return res.status(404).json({ error: 'no_encontrada' });
+    if (reserva.idUsuario !== req.usuario.sub) return res.status(403).json({ error: 'no_autorizado' });
+    await repo.marcarPagada(reserva.id, Number(req.body?.monto ?? 0));
+    return res.json({ ok: true, proveedor: 'simulado' });
   });
 
   app.get('/api/reservas/:id/pase', requerirSesion, async (req, res) => {
@@ -94,23 +141,36 @@ export function crearApp({
     if (typeof token !== 'string' || typeof idCancha !== 'string') {
       return res.status(400).json({ error: 'datos_incompletos' });
     }
-
     const decision = await decidirAcceso({
       repo, secretoQR, token, idCancha, ahora: ahora(), origen: 'nube',
     });
-
     if (decision.permitir && publicador && decision.reserva) {
-      publicador.ordenarEncendido({
-        dispositivo: decision.reserva.dispositivo,
-        apagadoEn: decision.apagadoEn,
-      });
+      publicador.ordenarEncendido({ dispositivo: decision.reserva.dispositivo, apagadoEn: decision.apagadoEn });
     }
-
     return res.status(decision.permitir ? 200 : 403).json({
       permitir: decision.permitir,
       motivo: decision.motivo,
       apagadoEn: decision.apagadoEn ?? null,
     });
+  });
+
+  // Control manual del dueño (override). Encender dura una hora por defecto.
+  app.post('/api/canchas/:id/luz', requerirSesion, requerirDueno, async (req, res) => {
+    const { encender } = req.body ?? {};
+    if (typeof encender !== 'boolean') return res.status(400).json({ error: 'datos_incompletos' });
+    const cancha = await repo.canchaPorId(req.params.id);
+    if (!cancha) return res.status(404).json({ error: 'cancha_no_existe' });
+    if (publicador) {
+      if (encender) {
+        publicador.ordenarEncendido({
+          dispositivo: cancha.dispositivo,
+          apagadoEn: new Date(ahora().getTime() + MS_HORA),
+        });
+      } else {
+        publicador.ordenarApagado({ dispositivo: cancha.dispositivo });
+      }
+    }
+    return res.json({ ok: true, encendida: encender });
   });
 
   return app;

@@ -3,15 +3,59 @@
 
 const CODIGO_UNICIDAD = '23505';
 
+const SQL_RESERVA_BASE = `
+  SELECT r.id_reserva, r.estado, r.id_usuario, r.codigo_qr,
+         f.id_cancha, f.inicio, c.id_dispositivo, c.nombre AS cancha_nombre,
+         EXISTS (
+           SELECT 1 FROM pago p
+           WHERE p.id_reserva = r.id_reserva AND p.pagado_en IS NOT NULL
+         ) AS pagada
+    FROM reserva r
+    JOIN franja f ON f.id_franja = r.id_franja
+    JOIN cancha c ON c.id_cancha = f.id_cancha`;
+
+function aReserva(r) {
+  return {
+    id: r.id_reserva,
+    estado: r.estado,
+    idUsuario: r.id_usuario,
+    idCancha: r.id_cancha,
+    canchaNombre: r.cancha_nombre,
+    inicio: r.inicio,
+    dispositivo: r.id_dispositivo,
+    pagada: r.pagada,
+    pase: r.codigo_qr,
+  };
+}
+
 export function crearRepo(pool) {
   return {
     async usuarioPorEmail(email) {
       const { rows } = await pool.query(
-        'SELECT id_usuario, rol, clave_hash FROM usuario WHERE email = $1',
+        'SELECT id_usuario, nombre, rol, clave_hash FROM usuario WHERE email = $1',
         [email],
       );
       if (!rows[0]) return null;
-      return { id: rows[0].id_usuario, rol: rows[0].rol, claveHash: rows[0].clave_hash };
+      return {
+        id: rows[0].id_usuario,
+        nombre: rows[0].nombre,
+        rol: rows[0].rol,
+        claveHash: rows[0].clave_hash,
+      };
+    },
+
+    /** Devuelve false si el correo ya existe. */
+    async crearCliente({ nombre, email, claveHash }) {
+      try {
+        await pool.query(
+          `INSERT INTO usuario (nombre, email, rol, clave_hash) VALUES ($1, $2, 'cliente', $3)`,
+          [nombre, email, claveHash],
+        );
+        return true;
+      } catch (err) {
+        if (err.code === CODIGO_UNICIDAD) return false;
+        throw err;
+      }
     },
 
     /** Devuelve false si la franja ya tiene reserva (HU-01). */
@@ -42,34 +86,53 @@ export function crearRepo(pool) {
       }
     },
 
-    async obtenerReserva(id) {
-      const { rows } = await pool.query(
-        `SELECT r.id_reserva, r.estado, r.id_usuario, f.id_cancha, f.inicio,
-                c.id_dispositivo,
-                EXISTS (
-                  SELECT 1 FROM pago p
-                  WHERE p.id_reserva = r.id_reserva AND p.pagado_en IS NOT NULL
-                ) AS pagada
-           FROM reserva r
-           JOIN franja f ON f.id_franja = r.id_franja
-           JOIN cancha c ON c.id_cancha = f.id_cancha
-          WHERE r.id_reserva = $1`,
-        [id],
+    async marcarPagada(idReserva, monto) {
+      await pool.query(
+        `INSERT INTO pago (id_reserva, monto, proveedor, pagado_en)
+         VALUES ($1, $2, 'simulado', now())
+         ON CONFLICT (id_reserva) DO UPDATE SET pagado_en = now(), proveedor = 'simulado'`,
+        [idReserva, monto],
       );
-      const r = rows[0];
-      if (!r) return null;
-      return {
-        id: r.id_reserva,
-        estado: r.estado,
-        idUsuario: r.id_usuario,
-        idCancha: r.id_cancha,
-        inicio: r.inicio,
-        dispositivo: r.id_dispositivo,
-        pagada: r.pagada,
-      };
+      await pool.query(`UPDATE reserva SET estado = 'confirmada' WHERE id_reserva = $1`, [idReserva]);
     },
 
-    /** Reservas confirmadas y pagadas de un día, con sus códigos, para sincronizar la lista local del ESP32. */
+    async obtenerReserva(id) {
+      const { rows } = await pool.query(`${SQL_RESERVA_BASE} WHERE r.id_reserva = $1`, [id]);
+      return rows[0] ? aReserva(rows[0]) : null;
+    },
+
+    async reservasDeUsuario(idUsuario) {
+      const { rows } = await pool.query(
+        `${SQL_RESERVA_BASE} WHERE r.id_usuario = $1 ORDER BY f.inicio DESC LIMIT 100`,
+        [idUsuario],
+      );
+      return rows.map(aReserva);
+    },
+
+    async listarCanchas() {
+      const { rows } = await pool.query(
+        `SELECT id_cancha, nombre, id_dispositivo FROM cancha ORDER BY nombre`,
+      );
+      return rows.map((c) => ({ id: c.id_cancha, nombre: c.nombre, dispositivo: c.id_dispositivo }));
+    },
+
+    async canchaPorId(id) {
+      const { rows } = await pool.query(
+        'SELECT id_cancha, id_dispositivo FROM cancha WHERE id_cancha = $1',
+        [id],
+      );
+      return rows[0] ? { id: rows[0].id_cancha, dispositivo: rows[0].id_dispositivo } : null;
+    },
+
+    async canchaPorDispositivo(dispositivo) {
+      const { rows } = await pool.query(
+        'SELECT id_cancha FROM cancha WHERE id_dispositivo = $1',
+        [dispositivo],
+      );
+      return rows[0]?.id_cancha ?? null;
+    },
+
+    /** Reservas pagadas y no liberadas de un rango de fechas, para la lista local del ESP32. */
     async listaDelDia(desde, hasta) {
       const { rows } = await pool.query(
         `SELECT r.codigo_qr, f.inicio, c.id_dispositivo
@@ -86,14 +149,6 @@ export function crearRepo(pool) {
         codigo: r.codigo_qr,
         inicio: r.inicio,
       }));
-    },
-
-    async canchaPorDispositivo(dispositivo) {
-      const { rows } = await pool.query(
-        "SELECT id_cancha FROM cancha WHERE id_dispositivo = $1",
-        [dispositivo],
-      );
-      return rows[0]?.id_cancha ?? null;
     },
 
     async registrarEvento({ idCancha, idReserva, permitido, motivo, origen }) {

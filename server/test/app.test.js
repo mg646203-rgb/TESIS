@@ -14,10 +14,15 @@ function repoFalso({ reservas = {}, ocupada = false } = {}) {
   const eventos = [];
   return {
     eventos,
-    async usuarioPorEmail() { return null; },
     async crearReserva() { return !ocupada; },
     async obtenerReserva(id) { return reservas[id] ?? null; },
     async listaDelDia() { return []; },
+    async canchaPorId(id) { return id === CANCHA ? { id, dispositivo: "ESP32-T" } : null; },
+    async listarCanchas() { return [{ id: CANCHA, nombre: "Principal", dispositivo: "ESP32-T" }]; },
+    async usuarioPorEmail() { return null; },
+    async crearCliente() { return true; },
+    async reservasDeUsuario() { return []; },
+    async marcarPagada() {},
     async registrarEvento(e) { eventos.push(e); },
   };
 }
@@ -129,5 +134,54 @@ test('no se puede ver el pase de otro usuario', async () => {
   try {
     const r = await fetch(`${base}/api/reservas/${id}/pase`, { headers: { authorization: sesion('cliente', 'yo') } });
     assert.equal(r.status, 403);
+  } finally { await cerrar(); }
+});
+
+test('el catálogo de canchas es público', async () => {
+  const { base, cerrar } = await levantar({ repo: repoFalso() });
+  try {
+    const r = await fetch(`${base}/api/canchas`);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json())[0].id, CANCHA);
+  } finally { await cerrar(); }
+});
+
+test('el pago simulado está desactivado por defecto', async () => {
+  const { base, cerrar } = await levantar({ repo: repoFalso() });
+  try {
+    const r = await fetch(`${base}/api/pagos/simulado/x`, { method: 'POST', headers: { authorization: sesion() } });
+    assert.equal(r.status, 404);
+  } finally { await cerrar(); }
+});
+
+test('solo el dueño puede controlar las luces manualmente', async () => {
+  const pub = publicadorFalso();
+  pub.ordenarApagado = () => {};
+  const { base, cerrar } = await levantar({ repo: repoFalso(), publicador: pub });
+  try {
+    const cliente = await fetch(`${base}/api/canchas/${CANCHA}/luz`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: sesion('cliente') },
+      body: JSON.stringify({ encender: true }),
+    });
+    const dueno = await fetch(`${base}/api/canchas/${CANCHA}/luz`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: sesion('dueno') },
+      body: JSON.stringify({ encender: true }),
+    });
+    assert.equal(cliente.status, 403);
+    assert.equal(dueno.status, 200);
+  } finally { await cerrar(); }
+});
+
+test('el registro rechaza claves cortas', async () => {
+  const { base, cerrar } = await levantar({ repo: repoFalso() });
+  try {
+    const r = await fetch(`${base}/api/auth/registro`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nombre: 'Ana', email: 'a@b.cl', clave: 'corta' }),
+    });
+    assert.equal(r.status, 400);
   } finally { await cerrar(); }
 });

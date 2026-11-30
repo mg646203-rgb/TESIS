@@ -22,10 +22,12 @@ Cada cambio indica la sección del informe que lo respalda.
 - `server/src/app.js`: API Express (login con JWT, reservas con HU-01, pase, validación de acceso).
 - `server/src/repo.js`: consultas PostgreSQL con parámetros (sin concatenar texto, para evitar inyección SQL).
 - `server/src/mqtt.js`: canal MQTT sobre TLS (temas de lista, consulta, respuesta y orden de luz).
-- `server/src/index.js`: arranque; publica la lista del día cada 5 minutos.
+- `server/src/index.js`: arranque; publica la lista del día cada 5 minutos y atiende las consultas del ESP32.
 - `server/db/schema.sql`: tablas del informe en PostgreSQL 16.
 - `server/scripts/crear-usuario.js`: crea usuarios con contraseña en hash.
-- `firmware/esp32_cancha/esp32_cancha.ino`: firmware del ESP32 con lista local, consulta a la nube y apagado automático.
+- `firmware/esp32_cancha/esp32_cancha.ino`: firmware del ESP32 con lista local, consulta a la nube, apagado automático y orden manual de apagado.
+- `src/services/apiClient.ts`: cliente de la API para el frontend. Reemplaza a `supabaseClient.ts`, que se eliminó.
+- `supabase/schema.sql`: referencia histórica. El esquema vigente es `server/db/schema.sql`.
 - `public/manifest.webmanifest`, `public/sw.js`, `public/icon.svg`: PWA instalable.
 
 ## Estado
@@ -33,6 +35,8 @@ Cada cambio indica la sección del informe que lo respalda.
 Verificado en esta rama:
 - [x] 16 pruebas automáticas pasan (`npm run test:server`): CP-08, HU-01, HU-03, firma alterada, pago pendiente, cancha incorrecta, pase de otro usuario.
 - [x] El build del frontend (`vite build`) compila con el manifest y el service worker incluidos.
+- [x] El chequeo de tipos del frontend (`tsc --noEmit`) pasa.
+- [x] La web ya no usa Supabase: login y registro reales, reservas con pase generado por el servidor, luces del dueño por la API.
 
 No verificado todavía (necesita el entorno real):
 - [ ] PostgreSQL con el esquema real: `schema.sql` no se ha ejecutado contra un servidor.
@@ -42,8 +46,11 @@ No verificado todavía (necesita el entorno real):
 
 Pendiente de implementar:
 - [ ] Migración de la web de Supabase a la API (`src/services/supabaseClient.ts` y los componentes que lo usan). Hoy el frontend sigue hablando directo con Supabase.
-- [ ] Pago real con Webpay Plus (requiere SDK de Transbank desde un backend; hoy la pasarela es simulada).
-- [ ] Registro de eventos del ESP32 cuando actúa con la lista local (hoy solo se registran los accesos que llegan a la nube).
+- [ ] Pago real con Webpay Plus. Hoy el pago es simulado y solo funciona con `PAGO_SIMULADO=true` en el servidor. Sin esa variable, la reserva queda pendiente de pago y no abre el acceso.
+- [ ] Vista del dueño con todas las reservas del complejo: hoy cada usuario ve solo las suyas (`GET /api/reservas/mias`).
+- [ ] Acceso rápido de demostración: entra a la interfaz sin token, así que no puede reservar. Para reservar hay que iniciar sesión con una cuenta real.
+- [ ] Registro de eventos del ESP32 cuando actúa con la lista local: hoy el controlador no informa esos accesos a la nube.
+- [ ] Cuentas de dueño: se crean con `server/scripts/crear-usuario.js`. Falta un flujo de administración.
 
 ## Cómo correr las pruebas
 

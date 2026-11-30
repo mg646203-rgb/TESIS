@@ -56,6 +56,10 @@ export function crearPublicador({ url, usuario, clave, ca }) {
       cliente.publish(`cancha/${dispositivo}/luz/orden`, cuerpo, { qos: 1 });
     },
 
+    ordenarApagado({ dispositivo }) {
+      cliente.publish(`cancha/${dispositivo}/luz/orden`, JSON.stringify({ accion: "apagar" }), { qos: 1 });
+    },
+
     cerrar() {
       return cliente.endAsync();
     },

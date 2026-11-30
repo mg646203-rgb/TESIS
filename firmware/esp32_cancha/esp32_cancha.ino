@@ -106,8 +106,10 @@ void alLlegarMensaje(char* tema, byte* carga, unsigned int largo) {
     cargarLista((const char*)carga, largo, true);
   } else if (t == temaOrden) {
     JsonDocument doc;
-    if (!deserializeJson(doc, carga, largo) && String((const char*)(doc["accion"] | "")) == "encender") {
-      encender((long)((doc["apagarEn"] | 0LL) / 1000));
+    if (!deserializeJson(doc, carga, largo)) {
+      String accion = String((const char*)(doc["accion"] | ""));
+      if (accion == "encender") encender((long)((doc["apagarEn"] | 0LL) / 1000));
+      else if (accion == "apagar") apagar();
     }
   } else if (t == temaRespuesta) {
     JsonDocument doc;

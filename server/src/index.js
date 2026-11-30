@@ -31,6 +31,7 @@ const app = crearApp({
   secretoQR: env.SECRETO_QR,
   secretoJWT: env.SECRETO_JWT,
   publicador,
+  pagoSimuladoHabilitado: env.PAGO_SIMULADO === "true",
 });
 
 // Consultas del controlador: el ESP32 pregunta al leer un QR y la nube responde (Tabla 3.4, SLA-2).

@@ -33,7 +33,7 @@ interface PlayerPortalProps {
   courts: Court[];
   weather: WeatherCondition;
   reservations: Reservation[];
-  onNewReservation: (res: Reservation) => void;
+  onNewReservation: (borrador: Reservation) => Promise<Reservation | null>;
   onSimulateQRScan: (qrCode: string) => void;
 }
 
@@ -99,10 +99,10 @@ export const PlayerPortal: React.FC<PlayerPortalProps> = ({
 
     setIsCheckingOut(true);
 
-    setTimeout(() => {
-      const randomCode = `BABY-${Math.floor(1000 + Math.random() * 9000)}-SEC`;
-      const newRes: Reservation = {
-        id: `res-${Date.now()}`,
+    setTimeout(async () => {
+      // Borrador: el id, el pase y las horas de validez los asigna el servidor.
+      const borrador: Reservation = {
+        id: '',
         courtId: activeCourt.id,
         complexId: complex.id,
         playerName,
@@ -113,19 +113,19 @@ export const PlayerPortal: React.FC<PlayerPortalProps> = ({
         basePrice: activeCourt.basePricePerHour,
         finalPrice: rawFinalPrice,
         status: 'confirmed',
-        paid: true,
+        paid: false,
         paymentMethod: 'webpay_plus',
-        qrAccessCode: randomCode,
-        qrValidFrom: `${selectedDate}T19:45:00`,
-        qrValidUntil: `${selectedDate}T21:15:00`,
+        qrAccessCode: '',
+        qrValidFrom: '',
+        qrValidUntil: '',
         lightsAutoEngaged: false,
         turnstilePassed: false,
         createdAt: new Date().toISOString()
       };
 
-      onNewReservation(newRes);
+      const confirmada = await onNewReservation(borrador);
       setIsCheckingOut(false);
-      setBookingSuccessModal(newRes);
+      if (confirmada) setBookingSuccessModal(confirmada);
     }, 1200);
   };
 

@@ -6,12 +6,13 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/"
+    "test": "node --test test/qr.test.js test/app.test.js test/pagos.test.js"
   },
   "dependencies": {
     "express": "^4.22.3",
     "jsonwebtoken": "^9.0.3",
     "mqtt": "^5.17.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "transbank-sdk": "^6.1.1"
   }
 }

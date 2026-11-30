@@ -166,3 +166,59 @@ export function aplicarCanchasApi(complejos: Complex[], canchas: CanchaApi[]): C
     }),
   }));
 }
+
+export interface ConfigPagos {
+  webpay: boolean;
+  simulado: boolean;
+}
+
+export async function obtenerConfigPagos(): Promise<ConfigPagos> {
+  return pedir<ConfigPagos>('/api/pagos/config');
+}
+
+export async function iniciarWebpay(idReserva: string): Promise<{ url: string; token: string }> {
+  return pedir('/api/pagos/webpay/iniciar', { method: 'POST', body: JSON.stringify({ idReserva }) });
+}
+
+/** Webpay exige enviar el token por un formulario POST a su propia dirección. */
+export function redirigirAWebpay(url: string, token: string): void {
+  const formulario = document.createElement('form');
+  formulario.method = 'POST';
+  formulario.action = url;
+  const campo = document.createElement('input');
+  campo.type = 'hidden';
+  campo.name = 'token_ws';
+  campo.value = token;
+  formulario.appendChild(campo);
+  document.body.appendChild(formulario);
+  formulario.submit();
+}
+
+interface ReservaDuenoApi {
+  id: string;
+  estado: string;
+  inicio: string;
+  canchaNombre: string;
+  jugador: string;
+  email: string;
+  pagada: boolean;
+}
+
+/** Reservas recientes del complejo, para el panel del dueño (solo con sesión de dueño). */
+export async function obtenerReservasComplejo(): Promise<Reservation[]> {
+  const datos = await pedir<ReservaDuenoApi[]>('/api/reservas/complejo');
+  return datos.map((r) => {
+    const base = aReservaInterfaz({
+      id: r.id,
+      idCancha: '',
+      canchaNombre: r.canchaNombre,
+      inicio: r.inicio,
+      pase: '',
+      pagada: r.pagada,
+      estado: r.estado,
+      encendidoDesde: r.inicio,
+      apagadoEn: r.inicio,
+    });
+    return { ...base, playerName: r.jugador, playerEmail: r.email };
+  });
+}

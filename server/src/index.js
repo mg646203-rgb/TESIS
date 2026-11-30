@@ -8,6 +8,7 @@ import { decidirAcceso } from './acceso.js';
 import { crearRepo } from './repo.js';
 import { crearPublicador } from './mqtt.js';
 import { ventanaReserva } from './qr.js';
+import { crearWebpay } from './webpay.js';
 
 const env = process.env;
 for (const variable of ['DATABASE_URL', 'SECRETO_QR', 'SECRETO_JWT']) {
@@ -26,12 +27,23 @@ const publicador = env.MQTT_URL
     })
   : null;
 
+const webpay = env.WEBPAY_HABILITADO === 'true' ? crearWebpay(env) : null;
+
 const app = crearApp({
   repo,
   secretoQR: env.SECRETO_QR,
   secretoJWT: env.SECRETO_JWT,
   publicador,
-  pagoSimuladoHabilitado: env.PAGO_SIMULADO === "true",
+  webpay,
+  urlFrontend: env.FRONTEND_URL ?? 'http://localhost:5173',
+  pagoSimuladoHabilitado: env.PAGO_SIMULADO === 'true',
+});
+
+// Accesos que el controlador resolvió con su lista local, para dejar registro (ver CAMBIOS.md).
+publicador?.alRecibirEvento(async ({ dispositivo, permitido, motivo }) => {
+  const idCancha = await repo.canchaPorDispositivo(dispositivo);
+  if (!idCancha) return;
+  await repo.registrarEvento({ idCancha, idReserva: null, permitido, motivo, origen: 'lista_local' });
 });
 
 // Consultas del controlador: el ESP32 pregunta al leer un QR y la nube responde (Tabla 3.4, SLA-2).

@@ -53,7 +53,7 @@ volatile bool respuestaLlego = false;
 bool respuestaPermitida = false;
 long respuestaApagadoSeg = 0;
 
-String temaLista, temaOrden, temaConsulta, temaRespuesta;
+String temaLista, temaOrden, temaConsulta, temaRespuesta, temaEvento;
 
 long ahoraSeg() { return (long)time(nullptr); }
 
@@ -141,6 +141,17 @@ void asegurarMqtt() {
   }
 }
 
+// Informa a la nube un acceso resuelto con la lista local, para dejar registro.
+void informarEvento(bool permitido, const char* motivo) {
+  if (!mqtt.connected()) return;
+  JsonDocument doc;
+  doc["permitido"] = permitido;
+  doc["motivo"] = motivo;
+  String cuerpo;
+  serializeJson(doc, cuerpo);
+  mqtt.publish(temaEvento.c_str(), cuerpo.c_str(), false);
+}
+
 void procesarQR(const String& codigo) {
   long apagarEn = 0;
 
@@ -172,8 +183,10 @@ void procesarQR(const String& codigo) {
   if (validarLocal(codigo, apagarEn)) {
     encender(apagarEn);
     Serial.println("[ACCESO] Autorizado con lista local");
+    informarEvento(true, "lista_local");
   } else {
     Serial.println("[ACCESO] Denegado por lista local");
+    informarEvento(false, "lista_local_denegado");
   }
 }
 
@@ -187,6 +200,7 @@ void setup() {
   temaOrden     = String("cancha/") + DISPOSITIVO + "/luz/orden";
   temaConsulta  = String("cancha/") + DISPOSITIVO + "/acceso/consulta";
   temaRespuesta = String("cancha/") + DISPOSITIVO + "/acceso/respuesta";
+  temaEvento    = String("cancha/") + DISPOSITIVO + "/acceso/evento";
 
   memoria.begin("cancha", false);
   String guardada = memoria.getString("lista", "");

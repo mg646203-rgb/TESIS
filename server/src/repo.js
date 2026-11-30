@@ -5,7 +5,7 @@ const CODIGO_UNICIDAD = '23505';
 
 const SQL_RESERVA_BASE = `
   SELECT r.id_reserva, r.estado, r.id_usuario, r.codigo_qr,
-         f.id_cancha, f.inicio, c.id_dispositivo, c.nombre AS cancha_nombre,
+         f.id_cancha, f.inicio, c.id_dispositivo, c.nombre AS cancha_nombre, c.precio_hora,
          EXISTS (
            SELECT 1 FROM pago p
            WHERE p.id_reserva = r.id_reserva AND p.pagado_en IS NOT NULL
@@ -21,6 +21,7 @@ function aReserva(r) {
     idUsuario: r.id_usuario,
     idCancha: r.id_cancha,
     canchaNombre: r.cancha_nombre,
+    precioHora: r.precio_hora,
     inicio: r.inicio,
     dispositivo: r.id_dispositivo,
     pagada: r.pagada,
@@ -149,6 +150,69 @@ export function crearRepo(pool) {
         codigo: r.codigo_qr,
         inicio: r.inicio,
       }));
+    },
+
+    /** Reservas recientes del complejo, para el panel del dueño. */
+    async reservasTodas() {
+      const { rows } = await pool.query(
+        `SELECT r.id_reserva, r.estado, f.inicio, c.nombre AS cancha_nombre,
+                u.nombre AS jugador, u.email,
+                EXISTS (SELECT 1 FROM pago p WHERE p.id_reserva = r.id_reserva AND p.pagado_en IS NOT NULL) AS pagada
+           FROM reserva r
+           JOIN franja f ON f.id_franja = r.id_franja
+           JOIN cancha c ON c.id_cancha = f.id_cancha
+           JOIN usuario u ON u.id_usuario = r.id_usuario
+          ORDER BY f.inicio DESC LIMIT 200`,
+      );
+      return rows.map((x) => ({
+        id: x.id_reserva,
+        estado: x.estado,
+        inicio: x.inicio,
+        canchaNombre: x.cancha_nombre,
+        jugador: x.jugador,
+        email: x.email,
+        pagada: x.pagada,
+      }));
+    },
+
+    async registrarPagoPendiente({ idReserva, monto, token }) {
+      await pool.query(
+        `INSERT INTO pago (id_reserva, monto, proveedor, token_webpay)
+         VALUES ($1, $2, 'webpay_plus', $3)
+         ON CONFLICT (id_reserva) DO UPDATE SET monto = EXCLUDED.monto, token_webpay = EXCLUDED.token_webpay`,
+        [idReserva, monto, token],
+      );
+    },
+
+    /** Pago asociado a un token de Webpay, o null. */
+    async pagoPorToken(token) {
+      const { rows } = await pool.query(
+        'SELECT id_reserva, monto, pagado_en FROM pago WHERE token_webpay = $1',
+        [token],
+      );
+      if (!rows[0]) return null;
+      return { idReserva: rows[0].id_reserva, monto: rows[0].monto, pagado: rows[0].pagado_en !== null };
+    },
+
+    async confirmarPagoWebpay({ token, codigoAutorizacion }) {
+      const cliente = await pool.connect();
+      try {
+        await cliente.query('BEGIN');
+        const { rows } = await cliente.query(
+          `UPDATE pago SET pagado_en = now(), codigo_autorizacion = $2
+            WHERE token_webpay = $1 RETURNING id_reserva`,
+          [token, codigoAutorizacion],
+        );
+        if (rows[0]) {
+          await cliente.query(`UPDATE reserva SET estado = 'confirmada' WHERE id_reserva = $1`, [rows[0].id_reserva]);
+        }
+        await cliente.query('COMMIT');
+      } catch (err) {
+        await cliente.query('ROLLBACK');
+        throw err;
+      } finally {
+        cliente.release();
+      }
     },
 
     async registrarEvento({ idCancha, idReserva, permitido, motivo, origen }) {

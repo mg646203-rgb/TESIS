@@ -24,9 +24,23 @@ export function crearPublicador({ url, usuario, clave, ca }) {
   return {
     cliente,
 
+    /** Llama a `fn({ dispositivo, permitido, motivo })` cuando el controlador informa un acceso hecho con la lista local. */
+    alRecibirEvento(fn) {
+      cliente.on('message', (topic, mensaje) => {
+        const partes = topic.split('/');
+        if (partes.length !== 4 || partes[2] !== 'acceso' || partes[3] !== 'evento') return;
+        try {
+          const { permitido, motivo } = JSON.parse(mensaje.toString());
+          fn({ dispositivo: partes[1], permitido: Boolean(permitido), motivo: String(motivo ?? '') });
+        } catch {
+          // Mensaje mal formado: se ignora.
+        }
+      });
+    },
+
     /** Llama a `fn({ dispositivo, token })` cada vez que un controlador pregunta por un QR. */
     alRecibirConsulta(fn) {
-      cliente.on('connect', () => cliente.subscribe('cancha/+/acceso/consulta', { qos: 1 }));
+      cliente.on('connect', () => cliente.subscribe(['cancha/+/acceso/consulta', 'cancha/+/acceso/evento'], { qos: 1 }));
       cliente.on('message', (topic, mensaje) => {
         const partes = topic.split('/');
         if (partes.length !== 4 || partes[2] !== 'acceso' || partes[3] !== 'consulta') return;

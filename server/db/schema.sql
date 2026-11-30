@@ -15,7 +15,8 @@ CREATE TABLE usuario (
 CREATE TABLE cancha (
     id_cancha    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     nombre       TEXT NOT NULL,
-    id_dispositivo TEXT UNIQUE            -- ej: 'ESP32-BABY1-SEC01'
+    id_dispositivo TEXT UNIQUE,           -- ej: 'ESP32-BABY1-SEC01'
+    precio_hora  INTEGER NOT NULL DEFAULT 28000 CHECK (precio_hora >= 0)   -- CLP
 );
 
 -- Franja de una hora. El informe usa franjas fijas dentro del horario 08:00 - 23:00.
@@ -44,6 +45,7 @@ CREATE TABLE pago (
     id_reserva   UUID NOT NULL UNIQUE REFERENCES reserva(id_reserva),
     monto        INTEGER NOT NULL CHECK (monto >= 0),   -- CLP, sin decimales
     proveedor    TEXT NOT NULL DEFAULT 'webpay_plus',
+    token_webpay TEXT UNIQUE,              -- token de la transacción Webpay
     codigo_autorizacion TEXT,
     pagado_en    TIMESTAMPTZ
 );

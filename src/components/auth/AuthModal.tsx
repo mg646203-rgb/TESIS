@@ -75,12 +75,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   // Acceso Rápido con 1 clic (Demo Mode para INACAP)
+  // Acceso rápido de demostración: rellena el formulario. La contraseña la escribe el usuario.
   const handleQuickDemoLogin = (role: UserRole, name: string, mail: string) => {
+    setMode('login');
     setUserRole(role);
     setFullName(name);
     setEmail(mail);
-    onSuccess(role, name);
-    onClose();
+    setPassword('');
   };
 
   return (

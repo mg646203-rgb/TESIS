@@ -12,6 +12,10 @@ import {
   pagoSimulado,
   sesionActual,
   aReservaInterfaz,
+  iniciarWebpay,
+  obtenerConfigPagos,
+  obtenerReservasComplejo,
+  redirigirAWebpay,
 } from './services/apiClient';
 import { Navbar } from './components/Navbar';
 import { ExploreCourtsView } from './components/views/ExploreCourtsView';
@@ -84,10 +88,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     let activo = true;
     async function cargarMisReservas() {
-      if (!sesionActual()) return;
+      const sesion = sesionActual();
+      if (!sesion) return;
       try {
-        const mias = await obtenerMisReservas();
-        if (activo) setReservations(mias);
+        const lista = sesion.rol === 'dueno' ? await obtenerReservasComplejo() : await obtenerMisReservas();
+        if (activo) setReservations(lista);
       } catch (err) {
         console.warn("[API] No se pudieron cargar las reservas:", err);
       }
@@ -96,6 +101,19 @@ export const App: React.FC = () => {
     const intervalo = setInterval(cargarMisReservas, 15000);
     return () => { activo = false; clearInterval(intervalo); };
   }, [currentUser]);
+
+  // Volver de Webpay: ?pago=ok|rechazado|cancelado
+  useEffect(() => {
+    const estado = new URLSearchParams(window.location.search).get('pago');
+    if (!estado) return;
+    const mensajes: Record<string, string> = {
+      ok: '✅ Pago aprobado. Tu pase QR ya está disponible en "Mis Pases".',
+      rechazado: 'El pago fue rechazado por Webpay. La reserva no se confirmó.',
+      cancelado: 'Cancelaste el pago. La reserva quedó pendiente.',
+    };
+    showNotification(mensajes[estado] ?? 'Estado de pago desconocido.');
+    window.history.replaceState({}, '', window.location.pathname);
+  }, []);
 
   // Conmutar relé de luces: se muestra al instante y se envía a la API (requiere sesión de dueño).
   const handleToggleCourtRelay = (courtId: string) => {
@@ -255,13 +273,23 @@ export const App: React.FC = () => {
                     const inicio = new Date(`${borrador.date}T${borrador.timeSlot.slice(0, 5)}:00`);
                     const creada = await crearReserva(borrador.courtId, inicio);
 
-                    // Pago: hoy simulado (solo si el servidor tiene PAGO_SIMULADO=true). Con Webpay, este paso lo confirma Transbank.
+                    // Pago: el servidor decide el monto. Con Webpay, el navegador va a Transbank y vuelve con el resultado.
+                    const config = await obtenerConfigPagos();
+                    if (config.webpay) {
+                      const pago = await iniciarWebpay(creada.id);
+                      redirigirAWebpay(pago.url, pago.token);
+                      return null;
+                    }
                     let pagada = false;
-                    try {
-                      await pagoSimulado(creada.id, borrador.finalPrice);
-                      pagada = true;
-                    } catch {
-                      showNotification('La reserva quedó pendiente de pago: el servidor no tiene el pago simulado habilitado.');
+                    if (config.simulado) {
+                      try {
+                        await pagoSimulado(creada.id, borrador.finalPrice);
+                        pagada = true;
+                      } catch {
+                        showNotification('La reserva quedó pendiente de pago.');
+                      }
+                    } else {
+                      showNotification('Reserva pendiente de pago: no hay medio de pago activo en el servidor.');
                     }
 
                     const confirmada: Reservation = {

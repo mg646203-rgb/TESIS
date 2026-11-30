@@ -1,15 +1,19 @@
 // API HTTP de CanCha Smart-Complex (Express). Ver CAMBIOS.md para la correspondencia con el informe.
 //
 //   GET  /api/salud
-//   GET  /api/canchas                       público: canchas del complejo
-//   POST /api/auth/registro                 crea cliente
-//   POST /api/auth/login                    JWT para cliente o dueño
-//   GET  /api/reservas/mias                 reservas del usuario con sesión
-//   POST /api/reservas                      franja + reserva bloqueada + pase QR (HU-01)
-//   POST /api/pagos/simulado/:id            SOLO si PAGO_SIMULADO=true; reemplazado por Webpay
-//   GET  /api/reservas/:id/pase             pase de una reserva propia (o cualquiera si es dueño)
-//   POST /api/acceso/validar                lectura de pase por HTTP (HU-03, HU-06)
-//   POST /api/canchas/:id/luz               dueño: encender o apagar manualmente
+//   GET  /api/canchas                        público: canchas del complejo
+//   POST /api/auth/registro                  crea cliente
+//   POST /api/auth/login                     JWT para cliente o dueño
+//   GET  /api/pagos/config                   qué medios de pago están activos
+//   POST /api/reservas                       franja + reserva bloqueada + pase QR (HU-01)
+//   GET  /api/reservas/mias                  reservas del usuario con sesión
+//   GET  /api/reservas/complejo              dueño: reservas recientes del complejo
+//   GET  /api/reservas/:id/pase              pase de una reserva propia (o cualquiera si es dueño)
+//   POST /api/pagos/webpay/iniciar           cliente: crea la transacción Webpay y devuelve la URL
+//   POST /api/pagos/webpay/retorno           Webpay vuelve aquí tras el pago (formulario POST)
+//   POST /api/pagos/simulado/:id             SOLO si PAGO_SIMULADO=true; para demos sin Webpay
+//   POST /api/acceso/validar                 lectura de pase por HTTP (HU-03, HU-06)
+//   POST /api/canchas/:id/luz                dueño: encender o apagar manualmente
 
 import { randomUUID } from 'node:crypto';
 import express from 'express';
@@ -25,6 +29,8 @@ export function crearApp({
   secretoQR,
   secretoJWT,
   publicador = null,
+  webpay = null,
+  urlFrontend = 'http://localhost:5173',
   pagoSimuladoHabilitado = false,
   ahora = () => new Date(),
 }) {
@@ -84,9 +90,17 @@ export function crearApp({
     return res.json({ token: sesionPara(usuario), rol: usuario.rol, nombre: usuario.nombre });
   });
 
+  app.get('/api/pagos/config', (_req, res) => {
+    res.json({ webpay: Boolean(webpay), simulado: pagoSimuladoHabilitado });
+  });
+
   app.get('/api/reservas/mias', requerirSesion, async (req, res) => {
     const reservas = await repo.reservasDeUsuario(req.usuario.sub);
     res.json(reservas.map((r) => ({ ...r, ...ventanaReserva(r.inicio), inicio: r.inicio.toISOString() })));
+  });
+
+  app.get('/api/reservas/complejo', requerirSesion, requerirDueno, async (_req, res) => {
+    res.json(await repo.reservasTodas());
   });
 
   app.post('/api/reservas', requerirSesion, async (req, res) => {
@@ -113,13 +127,60 @@ export function crearApp({
     return res.status(201).json({ id, pase: codigoQr, inicio: inicioFecha.toISOString(), ...ventanaReserva(inicioFecha) });
   });
 
-  // Pago simulado: solo para la demo. Con Webpay real se reemplaza por la confirmación de Transbank.
+  // Webpay: el monto lo fija el servidor según la cancha; el navegador no lo elige.
+  app.post('/api/pagos/webpay/iniciar', requerirSesion, async (req, res) => {
+    if (!webpay) return res.status(404).json({ error: 'webpay_no_disponible' });
+    const reserva = await repo.obtenerReserva(req.body?.idReserva ?? '');
+    if (!reserva) return res.status(404).json({ error: 'no_encontrada' });
+    if (reserva.idUsuario !== req.usuario.sub) return res.status(403).json({ error: 'no_autorizado' });
+    if (reserva.pagada) return res.status(409).json({ error: 'ya_pagada' });
+
+    // Orden de compra: máximo 26 caracteres, única por reserva.
+    const ordenCompra = `R${reserva.id.replace(/-/g, '').slice(0, 25)}`;
+    const retorno = `${publicUrl(req)}/api/pagos/webpay/retorno`;
+    const transaccion = await webpay.crear(ordenCompra, reserva.id, reserva.precioHora, retorno);
+    await repo.registrarPagoPendiente({ idReserva: reserva.id, monto: reserva.precioHora, token: transaccion.token });
+    return res.json({ url: transaccion.url, token: transaccion.token });
+  });
+
+  // Webpay vuelve aquí con un formulario POST. Confirma la transacción y redirige al frontend.
+  app.post('/api/pagos/webpay/retorno', express.urlencoded({ extended: false }), async (req, res) => {
+    const tokenWs = req.body?.token_ws;
+    if (!webpay) return res.status(404).end();
+    if (!tokenWs) return res.redirect(303, `${urlFrontend}/?pago=cancelado`);
+
+    const pago = await repo.pagoPorToken(tokenWs);
+    if (!pago) return res.redirect(303, `${urlFrontend}/?pago=rechazado`);
+    if (pago.pagado) return res.redirect(303, `${urlFrontend}/?pago=ok&reserva=${pago.idReserva}`);
+
+    let resultado;
+    try {
+      resultado = await webpay.confirmar(tokenWs);
+    } catch (err) {
+      console.error('[Webpay] Error al confirmar:', err?.message ?? err);
+      return res.redirect(303, `${urlFrontend}/?pago=rechazado`);
+    }
+
+    const aprobada = resultado?.status === 'AUTHORIZED'
+      && resultado?.response_code === 0
+      && Number(resultado?.amount) === Number(pago.monto);
+    if (aprobada) {
+      await repo.confirmarPagoWebpay({
+        token: tokenWs,
+        codigoAutorizacion: String(resultado.authorization_code ?? ''),
+      });
+    }
+    const estado = aprobada ? 'ok' : 'rechazado';
+    return res.redirect(303, `${urlFrontend}/?pago=${estado}&reserva=${pago.idReserva}`);
+  });
+
+  // Pago simulado: solo para demos. Con Webpay activo no debe usarse.
   app.post('/api/pagos/simulado/:id', requerirSesion, async (req, res) => {
     if (!pagoSimuladoHabilitado) return res.status(404).json({ error: 'no_disponible' });
     const reserva = await repo.obtenerReserva(req.params.id);
     if (!reserva) return res.status(404).json({ error: 'no_encontrada' });
     if (reserva.idUsuario !== req.usuario.sub) return res.status(403).json({ error: 'no_autorizado' });
-    await repo.marcarPagada(reserva.id, Number(req.body?.monto ?? 0));
+    await repo.marcarPagada(reserva.id, reserva.precioHora);
     return res.json({ ok: true, proveedor: 'simulado' });
   });
 
@@ -174,4 +235,9 @@ export function crearApp({
   });
 
   return app;
+}
+
+/** Dirección pública de esta API (para que Webpay pueda volver). Se toma de PUBLIC_API_URL o del host de la petición. */
+function publicUrl(req) {
+  return (process.env.PUBLIC_API_URL ?? `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
 }

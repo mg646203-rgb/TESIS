@@ -2,13 +2,21 @@ import React, { useState, useEffect } from 'react';
 import { UserRole, Complex, Court, WeatherCondition, Reservation, ITILIncident } from './types';
 import { MOCK_COMPLEXES, INITIAL_WEATHER, INITIAL_RESERVATIONS, MOCK_ITIL_INCIDENTS } from './data/mockData';
 import { simulateCourtTelemetry } from './services/iotGateway';
-import { 
-  fetchComplexesFromSupabase, 
-  fetchReservationsFromSupabase, 
-  createReservationInSupabase, 
-  updateIoTRelayInSupabase,
-  supabase 
-} from './services/supabaseClient';
+import {
+  aplicarCanchasApi,
+  cambiarLuz,
+  crearReserva,
+  ErrorApi,
+  obtenerCanchas,
+  obtenerMisReservas,
+  pagoSimulado,
+  sesionActual,
+  aReservaInterfaz,
+  iniciarWebpay,
+  obtenerConfigPagos,
+  obtenerReservasComplejo,
+  redirigirAWebpay,
+} from './services/apiClient';
 import { Navbar } from './components/Navbar';
 import { ExploreCourtsView } from './components/views/ExploreCourtsView';
 import { ReelsView } from './components/views/ReelsView';
@@ -28,9 +36,9 @@ export const App: React.FC = () => {
   // Estado de Autenticación con Login propio y Normativas
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [currentUser, setCurrentUser] = useState<string | null>('Marcelo Gutiérrez');
+  const [currentUser, setCurrentUser] = useState<string | null>(sesionActual()?.nombre ?? null);
 
-  // Estado de conexión a Supabase
+  // Estado de conexión con la API de CanCha (backend Node.js + PostgreSQL)
   const [isSupabaseConnected, setIsSupabaseConnected] = useState<boolean>(false);
 
   // El complejo y la cancha única de Babyfútbol
@@ -56,82 +64,81 @@ export const App: React.FC = () => {
     setTimeout(() => setNotification(null), 4000);
   };
 
-  // Carga inicial y sincronización con Supabase
+  // Carga inicial: canchas desde la API
   useEffect(() => {
-    let isMounted = true;
+    let activo = true;
 
-    async function syncWithSupabase() {
+    async function sincronizar() {
       try {
-        const [dbComplexes, dbReservations] = await Promise.all([
-          fetchComplexesFromSupabase(),
-          fetchReservationsFromSupabase()
-        ]);
-
-        if (isMounted) {
-          if (dbComplexes && dbComplexes.length > 0) {
-            setComplexes(dbComplexes);
-          }
-          if (dbReservations && dbReservations.length > 0) {
-            setReservations(dbReservations);
-          }
-          setIsSupabaseConnected(true);
-          showNotification('🟢 Conectado exitosamente a Supabase en la nube.');
-        }
+        const canchas = await obtenerCanchas();
+        if (!activo) return;
+        if (canchas.length > 0) setComplexes(prev => aplicarCanchasApi(prev, canchas));
+        setIsSupabaseConnected(true);
+        showNotification("🟢 Conectado a la API de CanCha.");
       } catch (err) {
-        console.warn('[Supabase] Usando datos locales de respaldo:', err);
+        console.warn("[API] Usando datos locales de respaldo:", err);
       }
     }
 
-    syncWithSupabase();
-
-    // Suscripción Realtime a cambios en reservas
-    const channel = supabase
-      .channel('supabase-realtime-reservations')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'reservations' },
-        async () => {
-          try {
-            const updated = await fetchReservationsFromSupabase();
-            if (isMounted && updated.length > 0) {
-              setReservations(updated);
-            }
-          } catch (e) {
-            console.error('Error actualizando reservas en tiempo real:', e);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      isMounted = false;
-      supabase.removeChannel(channel);
-    };
+    sincronizar();
+    return () => { activo = false; };
   }, []);
 
-  // Conmutar relé de luces LED de la cancha de babyfútbol
-  const handleToggleCourtRelay = (courtId: string) => {
-    setComplexes(prevComplexes => {
-      return prevComplexes.map(comp => {
-        const updatedCourts = comp.courts.map(court => {
-          if (court.id !== courtId) return court;
-          const nextState = !court.iot.relayState;
-          const updated = simulateCourtTelemetry(court, nextState);
-          
-          // Sincronizar estado en Supabase
-          updateIoTRelayInSupabase(courtId, nextState);
+  // Reservas del usuario con sesión. Se actualizan cada 15 segundos (reemplaza la suscripción en tiempo real).
+  useEffect(() => {
+    let activo = true;
+    async function cargarMisReservas() {
+      const sesion = sesionActual();
+      if (!sesion) return;
+      try {
+        const lista = sesion.rol === 'dueno' ? await obtenerReservasComplejo() : await obtenerMisReservas();
+        if (activo) setReservations(lista);
+      } catch (err) {
+        console.warn("[API] No se pudieron cargar las reservas:", err);
+      }
+    }
+    cargarMisReservas();
+    const intervalo = setInterval(cargarMisReservas, 15000);
+    return () => { activo = false; clearInterval(intervalo); };
+  }, [currentUser]);
 
-          showNotification(
-            nextState 
-              ? `[IoT SEC] 4 Torres LED encendidas (Potencia: ${updated.iot.activePowerKw} kW). Sincronizado en Supabase.`
-              : `[IoT SEC] Relé desactivado. Luminarias apagadas. Sincronizado en Supabase.`
-          );
-          return updated;
-        });
-        return { ...comp, courts: updatedCourts };
-      });
-    });
+  // Volver de Webpay: ?pago=ok|rechazado|cancelado
+  useEffect(() => {
+    const estado = new URLSearchParams(window.location.search).get('pago');
+    if (!estado) return;
+    const mensajes: Record<string, string> = {
+      ok: '✅ Pago aprobado. Tu pase QR ya está disponible en "Mis Pases".',
+      rechazado: 'El pago fue rechazado por Webpay. La reserva no se confirmó.',
+      cancelado: 'Cancelaste el pago. La reserva quedó pendiente.',
+    };
+    showNotification(mensajes[estado] ?? 'Estado de pago desconocido.');
+    window.history.replaceState({}, '', window.location.pathname);
+  }, []);
+
+  // Conmutar relé de luces: se muestra al instante y se envía a la API (requiere sesión de dueño).
+  const handleToggleCourtRelay = (courtId: string) => {
+    const court = complexes.flatMap(c => c.courts).find(c => c.id === courtId);
+    if (!court) return;
+    const nextState = !court.iot.relayState;
+
+    setComplexes(prev => prev.map(comp => ({
+      ...comp,
+      courts: comp.courts.map(c => (c.id === courtId ? simulateCourtTelemetry(c, nextState) : c)),
+    })));
+
+    cambiarLuz(courtId, nextState)
+      .then(() => showNotification(
+        nextState
+          ? "[IoT SEC] Luces encendidas por la API. Se apagan solas al cumplir la hora."
+          : "[IoT SEC] Luces apagadas por la API."
+      ))
+      .catch((err: unknown) => showNotification(
+        err instanceof ErrorApi && (err.status === 401 || err.status === 403)
+          ? "Solo el dueño con sesión iniciada puede controlar las luces en el servidor. Cambió solo en pantalla."
+          : "No se pudo contactar a la API. Cambió solo en pantalla."
+      ));
   };
+
 
   // Actualizar configuración de Yield Management
   const handleUpdateYieldConfig = (newConfig: Complex['yieldConfig']) => {
@@ -256,14 +263,62 @@ export const App: React.FC = () => {
                 courts={courts}
                 weather={weather}
                 reservations={reservations}
-                onNewReservation={async (newRes) => {
-                  setReservations(prev => [newRes, ...prev]);
-                  showNotification(`¡Reserva confirmada para ${newRes.playerName}! Pase QR: ${newRes.qrAccessCode}`);
+                onNewReservation={async (borrador) => {
+                  // El pase QR lo genera el servidor; el navegador no lo inventa.
+                  if (!sesionActual()) {
+                    showNotification('Inicia sesión para reservar: el pase QR lo genera el servidor.');
+                    return null;
+                  }
                   try {
-                    await createReservationInSupabase(newRes);
-                    showNotification(`✅ Reserva guardada y sincronizada en Supabase.`);
+                    const inicio = new Date(`${borrador.date}T${borrador.timeSlot.slice(0, 5)}:00`);
+                    const creada = await crearReserva(borrador.courtId, inicio);
+
+                    // Pago: el servidor decide el monto. Con Webpay, el navegador va a Transbank y vuelve con el resultado.
+                    const config = await obtenerConfigPagos();
+                    if (config.webpay) {
+                      const pago = await iniciarWebpay(creada.id);
+                      redirigirAWebpay(pago.url, pago.token);
+                      return null;
+                    }
+                    let pagada = false;
+                    if (config.simulado) {
+                      try {
+                        await pagoSimulado(creada.id, borrador.finalPrice);
+                        pagada = true;
+                      } catch {
+                        showNotification('La reserva quedó pendiente de pago.');
+                      }
+                    } else {
+                      showNotification('Reserva pendiente de pago: no hay medio de pago activo en el servidor.');
+                    }
+
+                    const confirmada: Reservation = {
+                      ...aReservaInterfaz({
+                        id: creada.id,
+                        idCancha: borrador.courtId,
+                        canchaNombre: '',
+                        inicio: inicio.toISOString(),
+                        pase: creada.pase,
+                        pagada,
+                        estado: pagada ? 'confirmada' : 'bloqueada',
+                        encendidoDesde: creada.encendidoDesde,
+                        apagadoEn: creada.apagadoEn,
+                      }),
+                      playerName: borrador.playerName,
+                      playerEmail: borrador.playerEmail,
+                      playerPhone: borrador.playerPhone,
+                      basePrice: borrador.basePrice,
+                      finalPrice: borrador.finalPrice,
+                    };
+                    setReservations(prev => [confirmada, ...prev]);
+                    showNotification(`¡Reserva creada! Pase QR: ${creada.pase.slice(0, 12)}…`);
+                    return confirmada;
                   } catch (err) {
-                    console.error('Error guardando en Supabase:', err);
+                    const mensaje = err instanceof ErrorApi && err.status === 409
+                      ? 'Esa hora ya está reservada. Elige otra franja.'
+                      : 'No se pudo crear la reserva. Revisa la conexión e inténtalo de nuevo.';
+                    showNotification(mensaje);
+                    return null;
                   }
                 }}
                 onSimulateQRScan={(qrCode) => {

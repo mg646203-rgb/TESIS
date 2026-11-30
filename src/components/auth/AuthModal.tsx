@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { iniciarSesion, registrarCliente } from '../../services/apiClient';
 import { 
   X, 
   Check, 
@@ -37,31 +38,50 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [fullName, setFullName] = useState('Marcelo Gutiérrez');
   const [email, setEmail] = useState('marcelo.g@inacap.cl');
   const [phone, setPhone] = useState('+56 9 8451 2230');
-  const [password, setPassword] = useState('********');
-  const [confirmPassword, setConfirmPassword] = useState('********');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(true);
   const [showFullNormativas, setShowFullNormativas] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!acceptedTerms) {
       alert('Debes aceptar las normativas del recinto deportivo antes de ingresar.');
       return;
     }
+    if (mode === 'register' && password !== confirmPassword) {
+      alert('Las contraseñas no coinciden.');
+      return;
+    }
 
-    onSuccess(userRole, fullName || (userRole === 'owner' ? 'Don Marcelo (Dueño)' : 'Capitán de Equipo'));
-    onClose();
+    try {
+      // El rol lo decide el servidor: el formulario ya no elige si eres dueño.
+      const sesion = mode === 'login'
+        ? await iniciarSesion(email, password)
+        : await registrarCliente(fullName, email, password);
+      onSuccess(sesion.rol === 'dueno' ? 'owner' : 'player', sesion.nombre);
+      onClose();
+    } catch (err) {
+      const mensaje = err instanceof Error ? err.message : 'error';
+      alert(
+        mensaje === 'credenciales_invalidas' ? 'Correo o contraseña incorrectos.'
+        : mensaje === 'correo_registrado' ? 'Ese correo ya tiene una cuenta.'
+        : mensaje === 'datos_incompletos_o_clave_corta' ? 'La contraseña debe tener al menos 8 caracteres.'
+        : 'No se pudo conectar con el servidor. Inténtalo de nuevo.'
+      );
+    }
   };
 
   // Acceso Rápido con 1 clic (Demo Mode para INACAP)
+  // Acceso rápido de demostración: rellena el formulario. La contraseña la escribe el usuario.
   const handleQuickDemoLogin = (role: UserRole, name: string, mail: string) => {
+    setMode('login');
     setUserRole(role);
     setFullName(name);
     setEmail(mail);
-    onSuccess(role, name);
-    onClose();
+    setPassword('');
   };
 
   return (

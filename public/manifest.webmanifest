@@ -1,0 +1,15 @@
+{
+  "name": "CanCha Smart-Complex",
+  "short_name": "CanCha",
+  "description": "Reserva de canchas con pase QR y control de iluminación",
+  "lang": "es-CL",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

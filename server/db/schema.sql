@@ -8,6 +8,7 @@ CREATE TABLE usuario (
     nombre       TEXT NOT NULL,
     email        TEXT NOT NULL UNIQUE,
     rol          TEXT NOT NULL CHECK (rol IN ('cliente', 'dueno')),
+    clave_hash   TEXT,                    -- scrypt, ver src/auth.js
     creado_en    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
